@@ -1,63 +1,59 @@
 import random
-import os
+import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from matplotlib import gridspec
 
 plt.rcParams["font.sans-serif"] = ["SimHei"]
 plt.rcParams["axes.unicode_minus"] = False
 
-"""测试"""
+
 class PageTableItem:
-    """页表项"""
     def __init__(self):
-        self.frame = -1         # 物理帧号，-1代表不在内存
-        self.valid = False      # 有效位（是否驻留内存）
-        self.referenced = False # 访问位
-        self.modified = False   # 修改位
-        self.load_time = 0      # 装入内存时刻(FIFO)
-        self.access_cnt = 0     # 访问计数(LFU)
+        self.frame = -1
+        self.valid = False
+        self.referenced = False
+        self.modified = False
+        self.load_time = 0
+        self.access_cnt = 0
+
 
 class TLBEntry:
-    """TLB快表项"""
     def __init__(self, page=0, frame=-1):
         self.page = page
         self.frame = frame
 
+
 class VirtualMemorySim:
     def __init__(self, page_size: int, phys_frame_cnt: int, tlb_size: int, tlb_hit_rate_sim=None):
         self.page_size = page_size
-        self.phys_frame_cnt = phys_frame_cnt  # 物理块数目
-        self.page_table = dict()              # key:页号，value:PageTableItem
-        self.physical_memory = [-1]*phys_frame_cnt # 物理帧，存页号；-1空闲
-
-        # TLB配置
+        self.phys_frame_cnt = phys_frame_cnt
+        self.page_table = dict()
+        self.physical_memory = [-1] * phys_frame_cnt
         self.tlb_size = tlb_size
         self.tlb: list[TLBEntry] = []
-        self.tlb_hit_rate_sim = tlb_hit_rate_sim # 若不为None，直接模拟命中率（可选）
-
+        self.tlb_hit_rate_sim = tlb_hit_rate_sim
         self.tick = 0
         self.page_fault_cnt = 0
-        self.hit_cnt = 0
         self.tlb_hit = 0
         self.tlb_miss = 0
-
-        # 统计
         self.ref_str = []
         self.log = []
 
     def reset(self):
-        """重置模拟器状态，跑新的引用串前调用"""
         self.page_table.clear()
         for i in range(self.phys_frame_cnt):
             self.physical_memory[i] = -1
         self.tlb.clear()
         self.tick = 0
         self.page_fault_cnt = 0
-        self.hit_cnt = 0
         self.tlb_hit = 0
         self.tlb_miss = 0
         self.log.clear()
-        if hasattr(self,"_clock_ptr"): delattr(self,"_clock_ptr")
-        if hasattr(self,"_nclock_ptr"): delattr(self,"_nclock_ptr")
+        if hasattr(self, "_clock_ptr"):
+            delattr(self, "_clock_ptr")
+        if hasattr(self, "_nclock_ptr"):
+            delattr(self, "_nclock_ptr")
 
     def _get_or_create_pte(self, page_no):
         if page_no not in self.page_table:
@@ -65,22 +61,21 @@ class VirtualMemorySim:
         return self.page_table[page_no]
 
     def tlb_lookup(self, page_no):
-        """TLB查询，返回帧号；找不到返回-1"""
+        if self.tlb_size <= 0:
+            self.tlb_miss += 1
+            return -1
         if self.tlb_hit_rate_sim is not None:
-            # 模式：直接模拟命中率，不维护真实TLB内容
             r = random.random()
             if r < self.tlb_hit_rate_sim:
-                self.tlb_hit +=1
+                self.tlb_hit += 1
                 pte = self._get_or_create_pte(page_no)
                 return pte.frame if pte.valid else -1
             else:
-                self.tlb_miss +=1
+                self.tlb_miss += 1
                 return -1
-        # 真实TLB模拟
         for idx, entry in enumerate(self.tlb):
             if entry.page == page_no:
                 self.tlb_hit += 1
-                # 简单LRU：移到队头
                 e = self.tlb.pop(idx)
                 self.tlb.insert(0, e)
                 return e.frame
@@ -88,10 +83,10 @@ class VirtualMemorySim:
         return -1
 
     def tlb_update(self, page_no, frame_no):
-        """缺页处理完后更新TLB"""
         if self.tlb_hit_rate_sim is not None:
             return
-        # 已存在则移除
+        if self.tlb_size <= 0:
+            return
         for i, e in enumerate(self.tlb):
             if e.page == page_no:
                 self.tlb.pop(i)
@@ -101,26 +96,19 @@ class VirtualMemorySim:
         self.tlb.insert(0, TLBEntry(page_no, frame_no))
 
     def find_free_frame(self):
-        """找空闲物理帧，返回帧号；无空闲返回-1"""
         for idx, val in enumerate(self.physical_memory):
             if val == -1:
                 return idx
         return -1
 
     def select_victim(self, algo: str, ref_str, curr_idx):
-        """置换算法选择牺牲页
-        algo: OPT/FIFO/LRU/LFU/CLOCK/NCLOCK(改进Clock NRU)
-        curr_idx：当前访问在引用串的下标，OPT需要看未来引用
-        """
         resident_pages = [p for p in self.physical_memory if p != -1]
-
         if algo == "OPT":
             max_dist = -1
             victim = resident_pages[0]
             for p in resident_pages:
-                # 找该页下一次出现位置，没有则无穷远
                 next_pos = len(ref_str)
-                for i in range(curr_idx+1, len(ref_str)):
+                for i in range(curr_idx + 1, len(ref_str)):
                     if ref_str[i] == p:
                         next_pos = i
                         break
@@ -129,7 +117,6 @@ class VirtualMemorySim:
                     max_dist = dist
                     victim = p
             return victim
-
         elif algo == "FIFO":
             victim = resident_pages[0]
             min_load = self.page_table[victim].load_time
@@ -139,7 +126,6 @@ class VirtualMemorySim:
                     min_load = t
                     victim = p
             return victim
-
         elif algo == "LRU":
             victim = resident_pages[0]
             min_load = self.page_table[victim].load_time
@@ -149,7 +135,6 @@ class VirtualMemorySim:
                     min_load = t
                     victim = p
             return victim
-
         elif algo == "LFU":
             victim = resident_pages[0]
             min_cnt = self.page_table[victim].access_cnt
@@ -159,16 +144,14 @@ class VirtualMemorySim:
                     min_cnt = c
                     victim = p
             return victim
-
         elif algo == "CLOCK":
-            # 简单Clock循环指针
             if not hasattr(self, '_clock_ptr'):
                 self._clock_ptr = 0
             while True:
                 frame_no = self._clock_ptr % self.phys_frame_cnt
                 page_in_frame = self.physical_memory[frame_no]
                 if page_in_frame == -1:
-                    self._clock_ptr +=1
+                    self._clock_ptr += 1
                     continue
                 pte = self.page_table[page_in_frame]
                 if pte.referenced is False:
@@ -176,14 +159,12 @@ class VirtualMemorySim:
                     return page_in_frame
                 else:
                     pte.referenced = False
-                    self._clock_ptr +=1
-
+                    self._clock_ptr += 1
         elif algo == "NCLOCK":
-            # 改进Clock NRU，四类 (R,M):00→01→10→11
             if not hasattr(self, '_nclock_ptr'):
                 self._nclock_ptr = 0
             resident_set = set(resident_pages)
-            for cls in [(0,0), (0,1), (1,0), (1,1)]:
+            for cls in [(0, 0), (0, 1), (1, 0), (1, 1)]:
                 start = self._nclock_ptr
                 while True:
                     frame_no = self._nclock_ptr % self.phys_frame_cnt
@@ -192,58 +173,42 @@ class VirtualMemorySim:
                     if page_in_frame in resident_set:
                         pte = self.page_table[page_in_frame]
                         r, m = int(pte.referenced), int(pte.modified)
-                        if (r,m) == cls:
+                        if (r, m) == cls:
                             return page_in_frame
                     if self._nclock_ptr % self.phys_frame_cnt == start % self.phys_frame_cnt:
                         break
-            # 兜底
             return resident_pages[0]
         else:
             raise Exception("不支持算法")
 
-    def access_memory(self, logic_addr, algo:str, ref_str, curr_idx):
-        """访问逻辑地址，返回是否缺页，处理缺页中断"""
+    def access_memory(self, logic_addr, algo: str, ref_str, curr_idx):
         page_no = logic_addr // self.page_size
         offset = logic_addr % self.page_size
         self.tick += 1
         pte = self._get_or_create_pte(page_no)
-
-        # TLB查找
         tlb_frame = self.tlb_lookup(page_no)
-        hit_memory = False
         page_fault = False
         victim_page = None
-
         if tlb_frame != -1:
-            # TLB命中
-            hit_memory = True
             pte.referenced = True
             pte.access_cnt += 1
         else:
             if pte.valid:
-                # TLB未命中，但页表命中
-                hit_memory = True
                 pte.referenced = True
                 pte.access_cnt += 1
                 self.tlb_update(page_no, pte.frame)
             else:
-                # ====== 缺页中断 ======
                 page_fault = True
                 self.page_fault_cnt += 1
                 free_frame = self.find_free_frame()
                 if free_frame != -1:
-                    # 直接装入空闲帧
                     frame_assign = free_frame
                 else:
-                    # 需要置换
                     victim_page = self.select_victim(algo, ref_str, curr_idx)
                     victim_pte = self.page_table[victim_page]
                     frame_assign = victim_pte.frame
-                    # 淘汰旧页
                     victim_pte.valid = False
                     self.physical_memory[frame_assign] = -1
-
-                # 将当前页装入frame_assign
                 self.physical_memory[frame_assign] = page_no
                 pte.frame = frame_assign
                 pte.valid = True
@@ -251,12 +216,9 @@ class VirtualMemorySim:
                 pte.referenced = True
                 pte.access_cnt += 1
                 self.tlb_update(page_no, frame_assign)
-
         log_line = {
             "tick": self.tick,
-            "logic_addr": logic_addr,
             "page": page_no,
-            "offset": offset,
             "page_fault": page_fault,
             "victim": victim_page,
             "phys_mem": self.physical_memory.copy()
@@ -271,13 +233,13 @@ class VirtualMemorySim:
             logic_addr = page * self.page_size
             self.access_memory(logic_addr, algo, ref_sequence, idx)
         total = len(ref_sequence)
-        fault_rate = self.page_fault_cnt / total if total>0 else 0
-        # EAT 有效访问时间
-        tlb_hit_ratio = self.tlb_hit/(self.tlb_hit+self.tlb_miss) if (self.tlb_hit+self.tlb_miss)>0 else 0
+        fault_rate = self.page_fault_cnt / total if total > 0 else 0
+        tlb_hit_ratio = self.tlb_hit / (self.tlb_hit + self.tlb_miss) if (self.tlb_hit + self.tlb_miss) > 0 else 0
         tlb_time = 10
         mem_time = 100
         page_fault_overhead = 3000
-        eat = tlb_hit_ratio*(tlb_time+mem_time) + (1-tlb_hit_ratio)*(tlb_time + mem_time + self.page_fault_cnt/total * page_fault_overhead)
+        eat = tlb_hit_ratio * (tlb_time + mem_time) + (1 - tlb_hit_ratio) * (
+                tlb_time + mem_time + self.page_fault_cnt / total * page_fault_overhead)
         return {
             "algo": algo,
             "total_access": total,
@@ -289,125 +251,132 @@ class VirtualMemorySim:
         }
 
 
-def load_ref_from_file(filepath):
-    """从文件读取引用串，每行一个数字"""
-    arr = []
-    with open(filepath,"r",encoding="utf-8") as f:
-        for line in f:
-            s = line.strip()
-            if s.isdigit():
-                arr.append(int(s))
-    return arr
-
-def generate_random_ref(total_cnt, max_page=15, local_ratio=0.7):
-    """生成带局部性的引用串（真实程序特征，不要完全随机）"""
-    res = []
-    hot_pages = list(range(0, max_page//2))
-    for _ in range(total_cnt):
-        if random.random() < local_ratio:
-            p = random.choice(hot_pages)
-        else:
-            p = random.randint(0, max_page)
-        res.append(p)
-    return res
-
-def draw_bar_chart(results):
-    """柱状图：各个算法缺页率对比"""
-    alg_names = [r["algo"] for r in results]
-    fault_rates = [r["page_fault_rate"] for r in results]
-    plt.figure(figsize=(9,5))
-    bars = plt.bar(alg_names, fault_rates, color=["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b"])
-    for bar,val in zip(bars, fault_rates):
-        plt.text(bar.get_x()+bar.get_width()/2, bar.get_height()+0.01, f"{val:.3f}", ha="center")
-    plt.title("各置换算法缺页率对比")
-    plt.ylabel("缺页率")
-    plt.grid(axis='y',alpha=0.3)
-    plt.tight_layout()
-    plt.savefig("./algo_compare_bar.png",dpi=150)
-    print("已保存图片 algo_compare_bar.png")
-
-def draw_belady_curve(ref_str):
-    """绘制Belady异常曲线，物理块2~10"""
-    frame_list = list(range(2,11))
-    algos_curve = ["OPT","FIFO","LRU","CLOCK"]
-    data = {}
-    for alg in algos_curve:
-        data[alg] = []
-    for frm in frame_list:
-        sim = VirtualMemorySim(page_size=1024, phys_frame_cnt=frm, tlb_size=0)
-        for alg in algos_curve:
-            ret = sim.run_simulation(ref_str, alg)
-            data[alg].append(ret["page_fault_rate"])
-    plt.figure(figsize=(10,6))
-    for alg in algos_curve:
-        plt.plot(frame_list, data[alg], marker='o', label=alg)
-    plt.title("缺页率随物理块数量变化（观察Belady异常：FIFO）")
-    plt.xlabel("物理块数目")
-    plt.ylabel("缺页率")
-    plt.legend()
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.savefig("./belady_curve.png",dpi=150)
-    print("已保存图片 belady_curve.png")
-
-
-def print_report(ret):
-    print("="*80)
-    print(f"算法：{ret['algo']}")
-    print(f"总访问次数：{ret['total_access']}  缺页次数：{ret['page_fault']}  缺页率：{ret['page_fault_rate']:.4f}")
-    print(f"TLB命中率：{ret['tlb_hit_ratio']:.4f}   有效访问时间EAT={ret['EAT']:.2f} ns")
-    print("访问过程明细：")
-    for item in ret['log']:
-        fault_mark = "✘缺页" if item['page_fault'] else "✔命中"
-        victim = f" 淘汰页={item['victim']}" if item['victim'] is not None else ""
-        print(f"t{item['tick']:2d} | 访问页:{item['page']:2d} {fault_mark} {victim} | 内存帧状态:{item['phys_mem']}")
-    print("="*80+"\n")
+def print_static_report(ret):
+    print("-" * 70)
+    print(f"算法：{ret['algo']:6s} | 总访问:{ret['total_access']:3d} | 缺页:{ret['page_fault']:3d} | 缺页率:{ret['page_fault_rate']:.4f} | TLB命中率:{ret['tlb_hit_ratio']:.4f} | EAT={ret['EAT']:.2f} ns")
+    print("-" * 70)
 
 
 def main():
     PAGE_SIZE = 1024
-    PHYS_FRAME_COUNT = 4
-    TLB_SIZE = 4
+    all_algos = ["OPT", "FIFO", "LRU", "LFU", "CLOCK", "NCLOCK"]
+    print("==== 请求分页页面置换模拟器【纯Matplotlib键盘交互版】 ====")
+    print("支持算法：", "/".join(all_algos))
+    algo = input("请输入置换算法：").strip()
+    if algo not in all_algos:
+        print("输入错误，默认使用 LRU")
+        algo = "LRU"
 
-    print("==== 请求分页页面置换模拟器 ====")
-    print("输入模式：1手动输入引用串；2文件读取；3随机生成带局部性引用串")
-    mode = input("请选择模式(1/2/3):").strip()
-    ref = []
-    if mode == "1":
-        s = input("输入页号序列，空格分割：")
-        ref = list(map(int, s.split()))
-    elif mode == "2":
-        fp = input("输入文件路径：").strip()
-        ref = load_ref_from_file(fp)
-    elif mode == "3":
-        cnt = int(input("生成访问次数："))
-        ref = generate_random_ref(cnt, max_page=12, local_ratio=0.7)
-        print(f"生成引用串：{ref}")
+    phys_frame_cnt = int(input("输入物理块数量(2‑16):").strip())
+    tlb_size = int(input("输入TLB大小(0‑32):").strip())
+    ref_input = input("输入页引用串，空格分割：").strip()
+    if not ref_input:
+        ref_seq = [7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2, 1, 2, 0, 1, 7, 0, 1]
+        print(f"使用默认引用串 {ref_seq}")
     else:
-        print("输入错误，使用测试样例引用串")
-        ref = [7,0,1,2,0,3,0,4,2,3,0,3,2,1,2,0,1,7,0,1]
+        ref_seq = list(map(int, ref_input.split()))
 
-    algos = ["OPT","FIFO","LRU","LFU","CLOCK","NCLOCK"]
-    sim = VirtualMemorySim(page_size=PAGE_SIZE, phys_frame_cnt=PHYS_FRAME_COUNT, tlb_size=TLB_SIZE)
+    sim = VirtualMemorySim(PAGE_SIZE, phys_frame_cnt, tlb_size)
+    sim_res = sim.run_simulation(ref_seq, algo)
+    print_static_report(sim_res)
 
-    result_list = []
-    for alg in algos:
-        res = sim.run_simulation(ref, alg)
-        result_list.append(res)
-        print_report(res)
+    log_data = sim_res["log"]
+    total_frames = len(log_data)
 
-    # 绘制可视化图表
-    draw_bar_chart(result_list)
-    draw_belady_curve(ref)
+    fig = plt.figure(figsize=(16, 9))
+    fig.suptitle("请求分页置换模拟 | 按键：n=单步 空格=播放/暂停 r=重置", fontsize=14)
+    gs = gridspec.GridSpec(2, 2, height_ratios=[1, 1.3])
+    ax_belady = fig.add_subplot(gs[0, 0])
+    ax_heatmap = fig.add_subplot(gs[0, 1])
+    ax_anim = fig.add_subplot(gs[1, :])
+
+    # -------- Belady 曲线 --------
+    frame_list = list(range(2, 11))
+    curve_algos = ["OPT", "FIFO", "LRU", "CLOCK"]
+    data = {a: [] for a in curve_algos}
+    for frm in frame_list:
+        s_tmp = VirtualMemorySim(PAGE_SIZE, frm, 0)
+        for a in curve_algos:
+            r = s_tmp.run_simulation(ref_seq, a)
+            data[a].append(r["page_fault_rate"])
+    markers = ['o', 's', '^', 'D']
+    for idx, a in enumerate(curve_algos):
+        ax_belady.plot(frame_list, data[a], marker=markers[idx], label=a, linewidth=2)
+    ax_belady.set_title("缺页率‑物理块数（Belady异常）")
+    ax_belady.set_xlabel("物理块数目")
+    ax_belady.set_ylabel("缺页率")
+    ax_belady.legend()
+    ax_belady.grid(alpha=0.3)
+
+    # -------- 热力图 --------
+    seq_fault = [1 if x["page_fault"] else 0 for x in log_data]
+    cols = 10
+    rows = (len(seq_fault)+cols-1)//cols
+    mat = np.zeros((rows, cols))
+    for i, v in enumerate(seq_fault):
+        mat[i//cols][i%cols] = v
+    im = ax_heatmap.imshow(mat, cmap="RdYlGn_r", vmin=0, vmax=1)
+    fig.colorbar(im, ax=ax_heatmap, shrink=0.6, label="0=命中 1=缺页")
+    ax_heatmap.set_title(f"访问序列热力图 {algo}")
+    ax_heatmap.set_xticks(range(cols))
+    ax_heatmap.set_yticks(range(rows))
+
+    # -------- 动画轴初始化 --------
+    n_frame = len(log_data[0]["phys_mem"])
+    max_p = max((p for it in log_data for p in it["phys_mem"] if p != -1), default=5)
+    bars = ax_anim.bar(range(n_frame), [0]*n_frame)
+    ax_anim.set_ylim(-2, max_p+2)
+    ax_anim.set_xlabel("物理帧编号")
+    ax_anim.set_ylabel("驻留页号")
+
+    state = {
+        "idx": 0,
+        "play": False
+    }
+
+    def update_canvas():
+        idx = state["idx"]
+        if idx >= total_frames:
+            state["play"] = False
+            return
+        item = log_data[idx]
+        for i, bar in enumerate(bars):
+            val = item["phys_mem"][i]
+            bar.set_height(val if val != -1 else 0)
+            bar.set_color("#ff4444" if item["page_fault"] else "#22bb22")
+        ax_anim.set_title(f"第{item['tick']}次访问，页:{item['page']} {'【缺页】' if item['page_fault'] else '【命中】'}")
+        fig.canvas.draw_idle()
+
+    def on_key(event):
+        if event.key == 'n':
+            if state["idx"] < total_frames:
+                state["idx"] += 1
+                update_canvas()
+        elif event.key == ' ':
+            state["play"] = not state["play"]
+        elif event.key == 'r':
+            state["idx"] = 0
+            state["play"] = False
+            update_canvas()
+
+    timer = fig.canvas.new_timer(interval=600)
+    def timer_callback():
+        if state["play"] and state["idx"] < total_frames:
+            state["idx"] +=1
+            update_canvas()
+    timer.add_callback(timer_callback)
+    timer.start()
+
+    fig.canvas.mpl_connect('key_press_event', on_key)
+    update_canvas()
+    plt.tight_layout(rect=[0,0,1,0.96])
+    print("\n===== 窗口键盘操作 =====")
+    print(" n      : 单步执行一次访问（答辩推荐）")
+    print(" 空格   : 自动播放 / 暂停")
+    print(" r      : 重置动画回到开头")
+    print("关闭图形窗口程序结束")
     plt.show()
-
-    # Belady异常控制台输出
-    print("\n---------- Belady异常验证（FIFO，物理块从2→10） ----------")
-    for frame_num in range(2,11):
-        sim2 = VirtualMemorySim(page_size=PAGE_SIZE, phys_frame_cnt=frame_num, tlb_size=0)
-        r = sim2.run_simulation(ref, "FIFO")
-        print(f"物理块={frame_num}，缺页次数={r['page_fault']}，缺页率={r['page_fault_rate']:.4f}")
-
+    timer.stop()
 
 if __name__ == "__main__":
     main()
