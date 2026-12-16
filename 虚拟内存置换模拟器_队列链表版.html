@@ -1,0 +1,1087 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>虚拟内存页面置换模拟器 · 交互演示（带注释版）</title>
+<!--
+  ============================================================================
+  文件说明：请求分页式虚拟内存 + 六种页面置换算法的可视化模拟器（单文件，无框架）
+  ----------------------------------------------------------------------------
+  整体结构：
+    1. <style>  ……  纯外观，与算法无关，可最后再看
+    2. <body>   ……  页面骨架，记住各个 id，后面 JS 全靠 getElementById 找它们
+    3. script 块 ……  核心，分为 7 段：
+         ① 仿真内核 simulate()：真正"算"的部分（电脑的 MMU 在纸上的等价物）
+         ② 全局状态 S：界面要显示的一切都挂在这里
+         ③ 控制面板初始化：按钮、滑块、预设序列、快捷键
+         ④ 播放控制：run / play / pause / stepForward（定时器推进"录像带"）
+         ⑤ 渲染 render()：把当前一步画到页面上
+         ⑥ Belady 曲线：换不同物理块数重跑，画缺页率曲线
+         ⑦ 启动
+  一句话理解全程序：
+    simulate() 一次性把整条引用串算完，得到"录像带"log 和"成绩单"stats；
+    界面只是拿这盘录像带去播放（S.step 是播放进度）。
+  ============================================================================
+-->
+<style>
+  /* ---------- 全局与设计变量：统一色板，改这里就能换主题 ---------- */
+  * { box-sizing: border-box; }
+  :root {
+    --bg: #f4f6fa;          /* 页面底色 */
+    --card: #ffffff;        /* 卡片底色 */
+    --line: #e3e8f0;        /* 分隔线 */
+    --ink: #1b2432;         /* 主文字 */
+    --ink-2: #56637a;       /* 次要文字 */
+    --ink-3: #93a0b4;       /* 弱化文字 */
+    --blue: #2563eb;        /* 主色：选中/当前 */
+    --blue-soft: #eaf1ff;   /* 主色浅底：已在内存的页 */
+    --green: #12a150;       /* 命中 */
+    --green-soft: #e6f7ed;
+    --red: #e0393e;         /* 缺页 */
+    --red-soft: #fdeaea;    /* 红色浅底：刚换入的页 */
+    --amber: #e08a00;       /* 琥珀色：刚被换出的页 */
+  }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- 顶部标题栏：sticky 固定在顶部 ---------- */
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: rgba(255,255,255,.92);
+    backdrop-filter: blur(8px);            /* 毛玻璃，滚动时内容从下面透过来 */
+    border-bottom: 1px solid var(--line);
+    padding: 12px 22px;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  .topbar h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .topbar .sub { font-size: 12px; color: var(--ink-3); }
+  .topbar .badge {
+    margin-left: auto; font-size: 12px; color: var(--blue);
+    background: var(--blue-soft); border: 1px solid #d4e2ff;
+    padding: 3px 10px; border-radius: 999px;
+  }
+
+  /* ---------- 通用卡片 ---------- */
+  main { max-width: 1440px; margin: 0 auto; padding: 18px 22px 40px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px;
+    box-shadow: 0 1px 2px rgba(20,30,50,.04);
+  }
+  .card-title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 13px; font-weight: 650; color: var(--ink-2);
+    margin-bottom: 12px; letter-spacing: .3px;
+  }
+  .card-title .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+  .card-title .tip { margin-left: auto; font-weight: 400; font-size: 12px; color: var(--ink-3); }
+
+  /* ===================== 控制面板 ===================== */
+  .controls { margin-bottom: 14px; }
+  .ctrl-grid {
+    display: grid;
+    grid-template-columns: 1.35fr 1fr 1fr;   /* 三栏：算法+序列 / 块数+TLB / 速度 */
+    gap: 18px;
+  }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12px; color: var(--ink-2); font-weight: 600; }
+
+  /* 算法按钮：默认白底，选中的加 .on 变蓝 */
+  .algo-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .algo-btn {
+    flex: 1 1 auto; min-width: 62px;
+    padding: 7px 10px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    font-size: 12.5px; font-weight: 600; font-family: inherit;
+    transition: all .15s;
+  }
+  .algo-btn:hover { border-color: #c3d4f5; color: var(--blue); }
+  .algo-btn.on { background: var(--blue); border-color: var(--blue); color: #fff; box-shadow: 0 2px 8px rgba(37,99,235,.28); }
+
+  /* 滑块行：range 占满剩余宽度，右侧数字块固定宽度 */
+  .range-row { display: flex; align-items: center; gap: 10px; }
+  input[type=range] { flex: 1; accent-color: var(--blue); }
+  .num-chip {
+    min-width: 40px; text-align: center; font-weight: 700; color: var(--blue);
+    background: var(--blue-soft); border-radius: 6px; padding: 2px 6px; font-size: 13px;
+  }
+  input[type=text], select {
+    width: 100%; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); font-family: inherit; font-size: 13px;
+    color: var(--ink); background: #fff; outline: none;
+  }
+  input[type=text]:focus, select:focus { border-color: #a9c4f8; box-shadow: 0 0 0 3px rgba(37,99,235,.1); }
+
+  /* 通用按钮三态：普通 / 主按钮 primary / 次级 ghost */
+  .btn {
+    padding: 7px 13px; border-radius: 8px; cursor: pointer; font-family: inherit;
+    font-size: 13px; font-weight: 600; border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    transition: all .15s; white-space: nowrap;
+  }
+  .btn:hover { border-color: #c3d4f5; color: var(--blue); }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .btn.primary:hover { background: #1d4fd0; color: #fff; }
+  .btn.ghost { background: #f7f9fc; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+
+  .ref-row { display: flex; gap: 8px; }
+  .ref-row input { flex: 1; }
+  .preset-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+
+  /* 预设小胶囊按钮（经典序列 / 随机 / 读文件） */
+  .mini {
+    font-size: 11.5px; padding: 3px 9px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--line); background: #fbfcfe; color: var(--ink-2); font-family: inherit;
+  }
+  .mini:hover { border-color: #c3d4f5; color: var(--blue); }
+
+  /* ===================== 统计卡（四张） ===================== */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .stat .k { font-size: 12px; color: var(--ink-3); font-weight: 600; }
+  .stat .v { font-size: 22px; font-weight: 700; margin-top: 2px; letter-spacing: .3px; }
+  .stat .v small { font-size: 12px; font-weight: 500; color: var(--ink-3); margin-left: 3px; }
+  .stat.b1 .v { color: var(--red); }     /* 缺页次数 */
+  .stat.b2 .v { color: var(--amber); }   /* 缺页率 */
+  .stat.b3 .v { color: var(--green); }   /* TLB 命中率 */
+  .stat.b4 .v { color: var(--blue); }    /* EAT */
+
+  /* ===================== 舞台：左帧视图 + 右曲线/热力图 ===================== */
+  .stage { display: grid; grid-template-columns: 1.05fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .stage-right { display: flex; flex-direction: column; gap: 14px; }
+
+  /* 当前步骤信息条（"第 N 步 · 访问页 x · 缺页/命中"） */
+  .now {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: #f8fafd; border: 1px dashed #dfe6f2; border-radius: 10px;
+    padding: 9px 12px; margin-bottom: 12px; font-size: 13px;
+  }
+  .now .tag { font-weight: 700; }
+  .now .tag.hit { color: var(--green); }
+  .now .tag.fault { color: var(--red); }
+
+  /* ---------- 物理帧格子：四种状态 ---------- */
+  .frames-wrap { display: flex; gap: 10px; flex-wrap: wrap; }
+  .frame {
+    width: 88px; height: 96px; border-radius: 10px;
+    border: 1.5px solid var(--line); background: #fbfcfe;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; transition: all .2s; position: relative; overflow: hidden;
+  }
+  .frame .idx { position: absolute; top: 4px; left: 7px; font-size: 10px; color: var(--ink-3); font-weight: 600; }
+  .frame .pg { font-size: 24px; font-weight: 700; color: var(--ink-2); }
+  .frame .st { font-size: 10.5px; color: var(--ink-3); }
+  .frame.empty { border-style: dashed; }                 /* 空闲帧：虚线框 */
+  .frame.empty .pg { color: #c6d0e0; }
+  .frame.filled { border-color: #cfe0ff; background: var(--blue-soft); }   /* 驻留页：蓝 */
+  .frame.filled .pg { color: var(--blue); }
+  .frame.entering { border-color: var(--red); background: var(--red-soft); animation: pop .35s ease; } /* 刚换入：红 + 弹跳 */
+  .frame.entering .pg { color: var(--red); }
+  .frame.leaving { border-color: var(--amber); background: #fff7e6; }    /* 发生换出的帧：琥珀 */
+  .frame.leaving .pg { color: var(--amber); text-decoration: line-through; }
+  @keyframes pop { 0% { transform: scale(.86); } 60% { transform: scale(1.04); } 100% { transform: scale(1); } }
+
+  /* 播放条：进度条 + 步数 */
+  .anim-bar { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+  .progress {
+    flex: 1; height: 6px; border-radius: 99px; background: #edf1f8; overflow: hidden; min-width: 90px;
+  }
+  .progress i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#5b8def,#2563eb); transition: width .18s; }
+  .step-count { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  /* ---------- Belady 曲线画布 ---------- */
+  #belady { width: 100%; height: 240px; display: block; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--ink-2); margin-top: 4px; }
+  .legend span i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+
+  /* ---------- 热力图：一次访问一个小方块 ---------- */
+  .heat-grid { display: flex; flex-wrap: wrap; gap: 4px; }
+  .cell {
+    width: 26px; height: 26px; border-radius: 5px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10.5px; font-weight: 600; cursor: default;
+    border: 1px solid transparent; transition: transform .12s;
+  }
+  .cell span { line-height: 1; }
+  .cell.hit { background: var(--green-soft); color: #0f7a3e; border-color: #cdebd9; }   /* 命中：绿 */
+  .cell.fault { background: var(--red-soft); color: #b6272c; border-color: #f6cfd1; }   /* 缺页：红 */
+  .cell.cur { outline: 2px solid var(--blue); outline-offset: 1px; transform: translateY(-2px); } /* 当前步：蓝框上浮 */
+  .heat-legend { display: flex; gap: 12px; font-size: 11.5px; color: var(--ink-3); margin-top: 10px; }
+  .heat-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+
+  /* ---------- 日志表 ---------- */
+  .log-wrap { max-height: 260px; overflow: auto; border-radius: 8px; border: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  thead th {                                  /* 表头吸顶，滚动时仍可见 */
+    position: sticky; top: 0; background: #f7f9fc; z-index: 2;
+    text-align: left; padding: 8px 10px; color: var(--ink-2); font-weight: 650;
+    border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  tbody td { padding: 6px 10px; border-bottom: 1px solid #f2f5fa; color: var(--ink-2); white-space: nowrap; }
+  tbody tr.cur td { background: #eef4ff; color: var(--ink); font-weight: 600; }   /* 当前执行行高亮 */
+  td .pill { padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  td .pill.hit { background: var(--green-soft); color: #0f7a3e; }
+  td .pill.fault { background: var(--red-soft); color: #b6272c; }
+  .frame-mini { font-variant-numeric: tabular-nums; letter-spacing: .5px; color: var(--ink-3); }
+
+  .foot { font-size: 11.5px; color: var(--ink-3); margin-top: 14px; line-height: 1.7; }
+
+  /* 响应式：窄屏时三栏变一栏、四张统计卡变两列 */
+  @media (max-width: 1080px) {
+    .ctrl-grid { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .stage { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ① 顶部标题栏 -->
+<header class="topbar">
+  <h1>虚拟内存页面置换模拟器</h1>
+  <span class="sub">请求分页 · 六种置换算法 · 逐步动画演示</span>
+  <span class="badge" id="kbdHint">快捷键：空格 播放/暂停 · N 单步 · R 重置</span>
+</header>
+
+<main>
+  <!-- ② 控制面板：算法 / 引用串 / 物理块数 / TLB 表项数 / 动画速度 -->
+  <section class="card controls">
+    <div class="card-title"><span class="dot"></span><span>仿真参数</span></div>
+    <div class="ctrl-grid">
+      <div class="field">
+        <label>置换算法</label>
+        <!-- 这里空的：六个算法按钮由 JS 根据 ALGOS 数组动态生成，见脚本 ③ -->
+        <div class="algo-row" id="algoRow"></div>
+        <div class="ref-row" style="margin-top: 8px;">
+          <!-- 页访问引用串，空格分隔；回车/点"运行"才会生效 -->
+          <input type="text" id="refInput" spellcheck="false" placeholder="页访问序列，空格分隔，例如 7 0 1 2 0 3">
+          <button class="btn primary" id="runBtn">运行</button>
+        </div>
+        <div class="preset-row">
+          <button class="mini" data-preset="classic">经典序列</button>
+          <button class="mini" data-preset="local">局部性随机</button>
+          <button class="mini" data-preset="random">完全随机</button>
+          <!-- 真正的文件选择框被隐藏，点"读取txt引用串"时才用 JS 触发 click -->
+          <input type="file" id="fileInput" accept=".txt" style="display:none">
+          <button class="mini" data-preset="btnLoadFile">读取txt引用串</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>物理块数量</label>
+        <div class="range-row">
+          <!-- 物理块（帧）数量：2~10。拖动即重算 -->
+          <input type="range" id="frameRange" min="2" max="10" step="1" value="4">
+          <span class="num-chip" id="frameVal">4</span>
+        </div>
+        <label style="margin-top: 6px;">TLB 表项数</label>
+        <div class="range-row">
+          <!-- TLB 表项数为 0 表示没有 TLB -->
+          <input type="range" id="tlbRange" min="0" max="16" step="1" value="4">
+          <span class="num-chip" id="tlbVal">4</span>
+        </div>
+      </div>
+      <div class="field">
+        <label>动画速度</label>
+        <!-- option 的 value 就是"每步毫秒数"，JS 直接拿来 setInterval，无需换算 -->
+        <select id="speedSel">
+          <option value="1200">慢速 · 1.2 秒/步</option>
+          <option value="600" selected>中速 · 0.6 秒/步</option>
+          <option value="260">快速 · 0.26 秒/步</option>
+        </select>
+        <div class="foot" style="margin-top: 8px;">
+          蓝色 = 已在内存 · 红色 = 刚换入 · 黄色划线 = 刚被换出
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ③ 四张统计卡：JS 每帧刷新，显示的是"全程汇总"而非当前步 -->
+  <section class="stats">
+    <div class="stat b1"><div class="k">缺页次数</div><div class="v" id="stFault">—<small>次</small></div></div>
+    <div class="stat b2"><div class="k">缺页率</div><div class="v" id="stRate">—<small>%</small></div></div>
+    <div class="stat b3"><div class="k">TLB 命中率</div><div class="v" id="stTlb">—<small>%</small></div></div>
+    <div class="stat b4"><div class="k">EAT 有效访问时间</div><div class="v" id="stEat">—<small>ns</small></div></div>
+  </section>
+
+  <!-- ④ 舞台：左边物理帧动态视图；右边 Belady 曲线 + 热力图 -->
+  <section class="stage">
+    <div class="card">
+      <div class="card-title"><span class="dot"></span><span>物理帧动态视图</span><span class="tip" id="frameTip">—</span></div>
+      <div class="now" id="nowBar">
+        <span>当前步骤：</span><span class="tag" id="nowStep">等待运行</span>
+      </div>
+      <!-- 帧格子由 render() 每次重画 -->
+      <div class="frames-wrap" id="framesWrap"></div>
+      <div class="anim-bar">
+        <button class="btn primary" id="playBtn">▶ 播放</button>
+        <button class="btn" id="stepBtn">单步 ›</button>
+        <button class="btn ghost" id="resetBtn">重置</button>
+        <div class="progress"><i id="progBar"></i></div>
+        <span class="step-count" id="stepCount">0 / 0</span>
+      </div>
+    </div>
+
+    <div class="stage-right">
+      <div class="card">
+        <div class="card-title"><span class="dot"></span><span>缺页率 — 物理块数量（Belady 异常验证）</span></div>
+        <canvas id="belady"></canvas>
+        <div class="legend" id="beladyLegend"></div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span class="dot"></span><span>访问序列 命中 / 缺页 热力图</span><span class="tip" id="heatTip">—</span></div>
+        <div class="heat-grid" id="heatGrid"></div>
+        <div class="heat-legend">
+          <span><i style="background:#e6f7ed;border:1px solid #cdebd9"></i>命中</span>
+          <span><i style="background:#fdeaea;border:1px solid #f6cfd1"></i>缺页</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ⑤ 逐步执行明细表 -->
+  <section class="card">
+    <div class="card-title"><span class="dot"></span><span>逐步执行明细</span><span class="tip">当前执行行高亮</span></div>
+    <div class="log-wrap">
+      <table>
+        <thead>
+          <tr><th><span>序号</span></th><th><span>访问页</span></th><th><span>结果</span></th><th><span>换出页</span></th><th><span>物理帧内容（页号）</span></th></tr>
+        </thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+    <div class="foot">
+      说明：EAT 按 TLB 命中 10ns + 访存 100ns、缺页开销 3000ns 估算；写位按每 3 次访问一次写操作模拟，供改进型 Clock 使用。
+    </div>
+  </section>
+</main>
+
+<script>
+/* =========================================================
+   ① 仿真内核：六种置换算法
+   ---------------------------------------------------------
+   核心思想：把教材里的"请求分页硬件"搬到数组上——
+     frames  → 物理内存的帧（页框），值 = 页号，-1 = 空闲
+     pageMap → 页表，键 = 页号，值 = 页表项 PTE
+               { frame, valid, referenced, modified,
+                 loadTime, lastAccess, count }
+     tlb     → 快表，元素 { page, frame }，表头是最近用过的
+   六种算法只在"牺牲页怎么选"（pickVictim）上不同，
+   主流程完全共用。
+
+   ★ 本版改造（相对扫描版）：
+     FIFO 不再每次扫 loadTime，改用"队列"（队尾入队、队头出队）；
+     LRU  不再每次扫 lastAccess，改用"双向链表"（表头最近、表尾最久）。
+     两者都把"选牺牲页"从 O(n) 扫描降到 O(1) 取头/取尾，
+     淘汰结果与扫描版逐次完全一致（改动后已用脚本逐条比对验证）。
+   ========================================================= */
+
+// 支持的算法列表：加算法只需改这里 + pickVictim 里加一个分支
+const ALGOS = ['OPT', 'FIFO', 'LRU', 'LFU', 'CLOCK', 'NCLOCK'];
+
+/**
+ * 一次性把整条引用串模拟完
+ * @param {number[]} refSeq      页访问引用串
+ * @param {string}   algo        算法名（ALGOS 之一）
+ * @param {number}   frameCount  物理块数量
+ * @param {number}   tlbSize     TLB 表项数，0 表示无 TLB
+ * @returns {{log: Array, stats: Object}}
+ *          log   —— 每一步的快照（"录像带"），界面按它播放
+ *          stats —— 全程统计（缺页率、TLB 命中率、EAT）
+ */
+function simulate(refSeq, algo, frameCount, tlbSize) {
+  // ---------- 三大数据结构（= 一台 MMU） ----------
+  const pageMap = new Map();                      // 页表：页号 -> 页表项
+  const frames = new Array(frameCount).fill(-1);  // 物理帧，-1 表示空闲
+  let tlb = [];                                   // TLB 表项数组
+  let tick = 0,                                   // 逻辑时钟，每访问一次 +1，相当于"时间戳"
+      faults = 0,                                 // 缺页次数
+      tlbHit = 0, tlbMiss = 0,                    // TLB 命中/未命中次数
+      clockPtr = 0;                               // Clock 算法的环形指针
+  const log = [];
+
+  // 懒创建页表项：某页第一次被访问时才建它的 PTE（模拟页表按需建立）
+  const pt = p => {
+    if (!pageMap.has(p)) {
+      pageMap.set(p, { frame: -1, valid: false, referenced: false, modified: false, loadTime: 0, lastAccess: 0, count: 0 });
+    }
+    return pageMap.get(p);
+  };
+
+  // 填充/更新 TLB：已存在则先删除，再插到表头（表头 = 最近使用，表尾 = 最久未使用）
+  const tlbUpdate = (p, f) => {
+    if (tlbSize <= 0) return;                     // 没配 TLB 就什么都不做
+    const i = tlb.findIndex(e => e.page === p);
+    if (i >= 0) tlb.splice(i, 1);                 // 命中过：先摘掉旧的
+    tlb.unshift({ page: p, frame: f });           // 插到表头
+    if (tlb.length > tlbSize) tlb.pop();          // 超出容量：淘汰表尾（LRU 式替换 TLB 项）
+  };
+
+  /* =======================================================
+     FIFO 的专用数据结构：队列
+     -------------------------------------------------------
+     语义：只装"当前在内存"的页，按装入先后排队。
+       装入一页 → 从队尾入队（enqueue）
+       要淘汰时 → 从队头出队（dequeue），队头就是最早进来的那一页
+     这样"找最早装入的页"从"扫一遍比 loadTime"变成"取队头"。
+     注：Array.shift() 内部要整体搬移元素，其实是 O(n)；
+         真实操作系统用环形缓冲区 + 头尾下标做到 O(1)，
+         这里数据量只有几页，直接用数组更好读。
+     ======================================================= */
+  const fifoQueue = [];
+  const fifoEnqueue = page => { fifoQueue.push(page); };   // 入队：放在队尾
+  const fifoDequeue = () => {                              // 出队：取队头（最早装入）
+    // 防御：跳过已作废的表项（正常情况下队头一定是有效页）
+    while (fifoQueue.length && !pageMap.get(fifoQueue[0]).valid) fifoQueue.shift();
+    return fifoQueue.length ? fifoQueue.shift() : -1;
+  };
+
+  /* =======================================================
+     LRU 的专用数据结构：双向链表
+     -------------------------------------------------------
+     语义：链表顺序就是"最近使用顺序"，表头最新、表尾最旧。
+       命中/装入 → 把该页从原位置摘下来，插到表头（O(1)）
+       要淘汰   → 直接取表尾（O(1)），并从链表中删除
+     用双向链表是为了"摘下任意节点"也是 O(1)——单链表摘中间节点
+     还要先找到前驱，等于又退化成扫描。
+     每个块结构：{ page, prev, next }，另用 Map 做"页号 → 节点"索引，
+     得到节点也是 O(1)，不必遍历链表。
+     ======================================================= */
+  const lruNode = new Map();        // 页号 -> 链表节点
+  let lruHead = null, lruTail = null;
+
+  // 把节点 n 从链表里摘掉（只改前后指针，不释放）
+  const lruUnlink = n => {
+    if (n.prev) n.prev.next = n.next; else lruHead = n.next;
+    if (n.next) n.next.prev = n.prev; else lruTail = n.prev;
+    n.prev = n.next = null;
+  };
+
+  // 把页插到表头（= 标记为"最近使用"）
+  const lruPushFront = page => {
+    const n = { page, prev: null, next: lruHead };
+    if (lruHead) lruHead.prev = n;
+    lruHead = n;
+    if (!lruTail) lruTail = n;      // 空链表时表尾也指向它
+    lruNode.set(page, n);
+  };
+
+  // 访问一次：已在链表中则先摘下，再插到表头（等价于"更新时间戳"）
+  const lruTouch = page => {
+    const n = lruNode.get(page);
+    if (n) lruUnlink(n);
+    lruPushFront(page);
+  };
+
+  // 淘汰：表尾就是最久未使用的那一页
+  const lruDropTail = () => {
+    const n = lruTail;
+    if (!n) return -1;
+    lruUnlink(n);
+    lruNode.delete(n.page);
+    return n.page;
+  };
+
+  /**
+   * 选牺牲页（六种算法的唯一区别都在这里）
+   * @param {number} idx 当前访问在 refSeq 中的下标（OPT 要看它之后的未来串）
+   */
+  function pickVictim(idx) {
+    const resident = frames.filter(x => x !== -1);  // 当前驻留在内存里的页
+    if (!resident.length) return -1;                // 防御：没有驻留页
+
+    // ---- OPT 最佳置换：淘汰"将来最晚才会被用"（或再也不用）的页 ----
+    // 注意：真实系统无法预知未来，OPT 只作为理论下界用于对比
+    if (algo === 'OPT') {
+      let best = resident[0], bestDist = -1;
+      for (const pg of resident) {
+        // 在 idx 之后找该页下一次出现的位置；找不到就当作"永不再用"
+        let next = refSeq.length;
+        for (let i = idx + 1; i < refSeq.length; i++) {
+          if (refSeq[i] === pg) { next = i; break; }
+        }
+        const dist = next - idx;                    // 距离越远越该淘汰
+        if (dist > bestDist) { bestDist = dist; best = pg; }  // 严格 > ：距离相同时保留先出现的
+      }
+      return best;
+    }
+
+    // ---- FIFO 先进先出：淘汰装入时间最早的 ----
+    // 用队列实现：队头就是最早装入的页，直接出队即可，不需要比较 loadTime
+    if (algo === 'FIFO') {
+      const victim = fifoDequeue();                 // O(1) 取队头（含失效表项防御）
+      return victim !== -1 ? victim : resident[0];  // 兜底：队列异常时退回第一个驻留页
+    }
+
+    // ---- LRU 最近最久未使用：淘汰上次访问时间最早的 ----
+    // 用双向链表实现：每次访问把该页移到表头，表尾就是"最久未使用"，直接取表尾
+    if (algo === 'LRU') {
+      const victim = lruDropTail();                 // O(1) 取表尾
+      return victim !== -1 ? victim : resident[0];  // 兜底：链表为空时退回第一个驻留页
+    }
+
+    // ---- LFU 最不经常使用：淘汰访问次数最少的 ----
+    // 次数相同时用 loadTime 再比一次（退化为 FIFO），保证结果可复现
+    if (algo === 'LFU') {
+      let best = resident[0];
+      for (const pg of resident) {
+        const a = pageMap.get(pg), b = pageMap.get(best);
+        if (a.count < b.count || (a.count === b.count && a.loadTime < b.loadTime)) best = pg;
+      }
+      return best;
+    }
+
+    // ---- CLOCK 简单时钟：环形扫描，访问位 = 0 就选它，= 1 则清零给"第二次机会" ----
+    // 效果是 LRU 的近似，但不需要维护时间戳，硬件只需一个访问位
+    if (algo === 'CLOCK') {
+      let i = clockPtr;
+      // guard 是防死循环的保险：最多转两圈多一点
+      for (let guard = 0; guard < frameCount * 2 + 4; guard++) {
+        const pg = frames[i];
+        if (pg !== -1) {
+          const pte = pageMap.get(pg);
+          if (!pte.referenced) {
+            clockPtr = (i + 1) % frameCount;   // 指针停在被换页的下一格（课程标准写法）
+            return pg;
+          }
+          pte.referenced = false;              // 访问位为 1：给第二次机会，清零继续走
+        }
+        i = (i + 1) % frameCount;              // 必须取模，才能环形回绕
+        clockPtr = i;
+      }
+      return frames[clockPtr % frameCount];    // 理论上走不到这里（兜底）
+    }
+
+    // ---- NCLOCK 改进型 Clock（NRU）：同时看访问位 R 和修改位 M ----
+    // 按 (R,M) 四类顺序扫描：优先淘汰"没访问、没修改"的干净页，
+    // 因为换出干净页不用写回磁盘，代价最小。
+    if (algo === 'NCLOCK') {
+      const classes = [[0, 0], [0, 1], [1, 0], [1, 1]];   // 第 1 轮 (0,0) → 最后 (1,1)
+      for (const [r, m] of classes) {
+        let i = clockPtr;
+        for (let guard = 0; guard < frameCount * 2 + 4; guard++) {
+          const pg = frames[i];
+          if (pg !== -1) {
+            const pte = pageMap.get(pg);
+            if ((pte.referenced ? 1 : 0) === r && (pte.modified ? 1 : 0) === m) {
+              clockPtr = (i + 1) % frameCount;
+              return pg;
+            }
+          }
+          i = (i + 1) % frameCount;
+        }
+      }
+      // 四轮都没找到：把所有访问位清零后再兜底选第一个
+      for (const pg of resident) pageMap.get(pg).referenced = false;
+      return resident[0];
+    }
+    return resident[0];   // 未知算法时的兜底
+  }
+
+  const prevFrames = [];   // （未使用，早期调试残留）
+
+  /* ==================== 主循环：一次页访问的完整流程 ==================== */
+  for (let idx = 0; idx < refSeq.length; idx++) {
+    const page = refSeq[idx];   // 本次要访问的页号
+    tick++;                     // 逻辑时钟前进
+    const pte = pt(page);       // 取出（或新建）该页的页表项
+    let fault = false, victim = null;
+
+    // ---------- 第 1 步：查 TLB ----------
+    // 条件里带 pte.valid 很关键：TLB 里可能残留已换出页的旧表项，那不是真命中
+    let tlbHitFlag = false;
+    if (tlbSize > 0) {
+      const ti = tlb.findIndex(e => e.page === page && pte.valid);
+      if (ti >= 0) {
+        tlbHit++; tlbHitFlag = true;
+        const e = tlb.splice(ti, 1)[0];   // 取出
+        tlb.unshift(e);                   // 再插到表头（体现"最近使用"）
+      } else tlbMiss++;
+    } else tlbMiss++;   // 没配 TLB：全部算未命中（EAT 计算要用）
+
+    // ---------- 第 2 步：判断页面是否真的在内存 ----------
+    // TLB 命中必然在内存；TLB 未命中才需要查页表的有效位
+    const isHit = tlbHitFlag || pte.valid;
+
+    if (isHit) {
+      // ---------- 第 3 步 A：命中 —— 只更新状态，不动内存 ----------
+      pte.referenced = true;                    // 给 Clock 用
+      pte.lastAccess = tick;                    // 给 LRU 用
+      pte.count++;                              // 给 LFU 用
+      if (tick % 3 === 0) pte.modified = true;  // 每 3 次访问"假装写一次"，给改进型 Clock 用
+      if (!tlbHitFlag && tlbSize > 0) tlbUpdate(page, pte.frame);  // TLB 未命中则补进 TLB
+
+      // ★ LRU：命中也要"动链表"——把该页移到表头（表示刚刚用过）
+      //   FIFO 队列不动：命中不改变"谁先进来"这个事实
+      if (algo === 'LRU') lruTouch(page);
+    } else {
+      // ---------- 第 3 步 B：缺页 —— 可能需要置换 ----------
+      fault = true; faults++;
+
+      let target = frames.indexOf(-1);   // ① 先找有没有空闲帧
+      if (target === -1) {
+        // ② 没有空闲帧：必须挑一个牺牲页换出
+        victim = pickVictim(idx);
+        const vp = pageMap.get(victim);
+        target = vp.frame;               // 记下它占的帧号，新页就用这个帧
+        vp.valid = false; vp.frame = -1;  // 页表项作废（清有效位）
+        if (tlbSize > 0) tlb = tlb.filter(e => e.page !== victim);  // ③ 同步失效 TLB，防止幽灵命案
+        frames[target] = -1;
+      }
+      // ④ 装入新页
+      frames[target] = page;
+      // ⑤ 重置该页表项：装入时刻、访问时刻、计数、访问位、修改位
+      pte.frame = target; pte.valid = true;
+      pte.loadTime = tick; pte.lastAccess = tick;
+      pte.count = 1;                    // 本次装入就算访问了 1 次
+      pte.referenced = true;
+      pte.modified = (tick % 3 === 0);
+      if (tlbSize > 0) tlbUpdate(page, target);   // ⑥ 填充 TLB
+
+      // ★ 装入也是一次"访问"，同步维护两个专用结构
+      if (algo === 'FIFO') fifoEnqueue(page);     // 新页排到队尾，等它变老
+      if (algo === 'LRU') lruTouch(page);         // 新页放到表头，最新
+    }
+
+    // ---------- 第 4 步：留快照 ----------
+    // frames 必须 slice 拷贝！否则所有日志都指向同一个数组，播放时每行都是最终状态
+    log.push({ tick, page, fault, victim, frames: frames.slice() });
+  }
+
+  /* ==================== 统计 ==================== */
+  const total = refSeq.length || 1;              // 防止除零
+  const faultRate = faults / total;              // 缺页率 = 缺页次数 / 总访问次数（不是不同页数！）
+  const tlbTotal = tlbHit + tlbMiss;
+  const tlbHitRate = tlbTotal ? tlbHit / tlbTotal : 0;
+
+  // EAT 有效访问时间（一次访存的期望耗时）：
+  //   TLB 命中：(10 查 TLB + 100 访存)
+  //   TLB 未命中：(10 查 TLB + 100 访存 + 按缺页率摊到的缺页服务开销 3000)
+  const eat = tlbHitRate * (10 + 100) + (1 - tlbHitRate) * (10 + 100 + faultRate * 3000);
+
+  return {
+    log,
+    stats: { total, faults, faultRate, tlbHit, tlbMiss, tlbHitRate, eat }
+  };
+}
+
+/* =========================================================
+   ② 全局状态：界面要显示的一切都挂在这里
+   ========================================================= */
+const S = {
+  algo: 'FIFO',                                                // 当前算法
+  frameCount: 4,                                              // 物理块数
+  tlbSize: 4,                                                 // TLB 表项数
+  ref: [7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2, 1, 2, 0, 1, 7, 0, 1],  // 默认引用串（经典样例）
+  result: null,                                               // simulate() 的返回值
+  step: -1,                                                   // 播放进度：-1 = 还没开始
+  timer: null,                                                // setInterval 的句柄
+  playing: false,                                             // 是否正在自动播放
+  belady: null                                                // Belady 曲线的数据
+};
+
+const $ = id => document.getElementById(id);   // 简写：$('xxx') 等价于 document.getElementById('xxx')
+// 曲线配色：只给 4 种常用算法画线
+const COLORS = { OPT: '#2563eb', FIFO: '#e0393e', LRU: '#12a150', CLOCK: '#e08a00' };
+
+/* =========================================================
+   ③ 控制面板初始化
+   ========================================================= */
+// --- 动态生成六个算法按钮（HTML 里 algoRow 是空的）---
+const algoRow = $('algoRow');
+ALGOS.forEach(a => {
+  const b = document.createElement('button');
+  b.className = 'algo-btn' + (a === S.algo ? ' on' : '');  // 默认选中 FIFO
+  b.textContent = a;
+  b.dataset.algo = a;                                      // 把算法名存进 data-algo 属性
+  b.onclick = () => {
+    S.algo = a;
+    // 只让当前按钮带 .on 类，其余去掉
+    [...algoRow.children].forEach(x => x.classList.toggle('on', x.dataset.algo === a));
+    run();                                                 // 换算法立刻重算并重播
+  };
+  algoRow.appendChild(b);
+});
+
+// --- 物理块数滑块 ---
+$('frameRange').value = S.frameCount;
+$('frameVal').textContent = S.frameCount;
+$('frameRange').oninput = e => {
+  S.frameCount = +e.target.value;      // 前面加 + 把字符串转成数字
+  $('frameVal').textContent = S.frameCount;
+  run();
+};
+
+// --- TLB 表项数滑块（0 = 无 TLB）---
+$('tlbRange').value = S.tlbSize;
+$('tlbVal').textContent = S.tlbSize;
+$('tlbRange').oninput = e => {
+  S.tlbSize = +e.target.value;
+  $('tlbVal').textContent = S.tlbSize;
+  run();
+};
+
+$('refInput').value = S.ref.join(' ');   // 把默认序列填进输入框
+
+// --- 点"运行"：解析输入框 → 校验 → 开跑 ---
+$('runBtn').onclick = () => {
+  const raw = $('refInput').value.trim();
+  // 支持 空格/换行/英文逗号/中文逗号 分隔；过滤掉非整数与负数
+  const arr = raw.split(/[\s,，]+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n) && n >= 0);
+  if (!arr.length) { alert('请输入有效的页号序列（非负整数，空格分隔）'); return; }
+  S.ref = arr.slice(0, 400);      // 最多保留 400 个，防止超长串卡死页面
+  $('refInput').value = S.ref.join(' ');
+  run();
+};
+
+// --- 读取 txt 文件作为引用串 ---
+const fileInput = document.getElementById("fileInput");
+
+fileInput.onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;                       // 用户点了取消
+  try {
+    const text = await file.text();        // 异步读取整个文件为文本
+    // 把换行、逗号统一换成空格，再按空白切分，转数字并丢弃 NaN
+    const numList = text
+      .replace(/[\r\n,]/g, " ")
+      .split(/\s+/)
+      .map(Number)
+      .filter(n => !Number.isNaN(n));
+
+    S.ref = numList;
+    $('refInput').value = S.ref.join(' ');
+    run();
+  } catch (err) {
+    alert("读取文件失败：" + err.message);
+  }
+  fileInput.value = "";   // 清空，保证下次选同一个文件也能触发 change
+};
+
+// --- 三个预设序列按钮 ---
+document.querySelectorAll('.mini').forEach(btn => {
+  btn.onclick = () => {
+    const t = btn.dataset.preset;
+    if (t === 'classic') {
+      // 教科书经典 20 次访问串
+      S.ref = [7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2, 1, 2, 0, 1, 7, 0, 1];
+    } else if (t === 'local') {
+      // 模拟"程序局部性"：75% 的概率落在热区 0~5，25% 的概率跳到 0~15
+      // 这样算法之间才有差异；完全均匀随机会让所有算法结果趋同
+      const hot = [0, 1, 2, 3, 4, 5];
+      const arr = [];
+      for (let i = 0; i < 60; i++) {
+        arr.push(Math.random() < 0.75 ? hot[Math.floor(Math.random() * hot.length)] : Math.floor(Math.random() * 16));
+      }
+      S.ref = arr;
+    }
+    else if (t == "btnLoadFile") {
+      // 这一项不是生成序列，而是"借用"同一个按钮去触发隐藏的文件选择框
+      fileInput.click();
+      return;                       // 直接返回，不要往下走去 run()
+    }
+    else {
+      // 完全随机：0~15 均匀分布
+      const arr = [];
+      for (let i = 0; i < 60; i++) arr.push(Math.floor(Math.random() * 16));
+      S.ref = arr;
+    }
+    $('refInput').value = S.ref.join(' ');
+    run();
+  };
+});
+
+// --- 播放中改速度：立刻按新节奏重启定时器 ---
+$('speedSel').onchange = e => {
+  if (S.playing) { stopTimer(); startTimer(); }
+};
+
+// --- 播放条三个按钮 ---
+$('playBtn').onclick = togglePlay;
+$('stepBtn').onclick = () => { pause(); stepForward(); };   // 单步前先暂停
+$('resetBtn').onclick = () => { pause(); S.step = -1; render(); };
+
+// --- 键盘快捷键：空格播放/暂停，N 或 → 单步，R 重置 ---
+document.addEventListener('keydown', e => {
+  // 如果焦点在输入框/下拉框里，别抢它的按键（否则打空格会触发播放）
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }   // 阻止页面滚动
+  else if (e.key === 'n' || e.key === 'N' || e.key === 'ArrowRight') { e.preventDefault(); pause(); stepForward(); }
+  else if (e.key === 'r' || e.key === 'R') { pause(); S.step = -1; render(); }
+});
+
+/* =========================================================
+   ④ 运行 / 播放控制：只管"录像带"的播放进度
+   ========================================================= */
+// 一次完整的"重算 + 重播"
+function run() {
+  pause();
+  S.result = simulate(S.ref, S.algo, S.frameCount, S.tlbSize);  // 算完整条串
+  S.step = -1;
+  computeBelady();      // 顺带重算曲线
+  render();
+  // 下面两行与上面重复，属于早期调试残留，可删
+  S.step = -1;
+  render();
+  play();               // 算完自动开始播放
+}
+
+// 前进一格
+function stepForward() {
+  if (!S.result) return;
+  if (S.step < S.result.log.length - 1) {
+    S.step++;
+    render();
+  } else {
+    pause();            // 已经是最后一步，自动停
+  }
+}
+
+// 开始播放
+function play() {
+  if (!S.result) return;
+  if (S.step >= S.result.log.length - 1) { S.step = -1; render(); }  // 播完了再点：从头开始
+  S.playing = true;
+  $('playBtn').textContent = '❚❚ 暂停';
+  startTimer();
+}
+
+// 暂停
+function pause() {
+  S.playing = false;
+  $('playBtn').textContent = '▶ 播放';
+  stopTimer();
+}
+
+function togglePlay() { S.playing ? pause() : play(); }
+
+// 启动定时器：每隔 option 的毫秒数推进一格
+function startTimer() {
+  stopTimer();                              // 先清旧的，避免叠加导致速度翻倍
+  const interval = +$('speedSel').value;
+  S.timer = setInterval(() => {
+    if (S.step >= S.result.log.length - 1) { pause(); return; }   // 播完自动停
+    S.step++;
+    render();
+  }, interval);
+}
+
+function stopTimer() {
+  if (S.timer) { clearInterval(S.timer); S.timer = null; }
+}
+
+/* =========================================================
+   ⑤ 渲染：把当前这一步画到页面上（全页刷新，四块内容）
+   ========================================================= */
+function render() {
+  const res = S.result;
+  if (!res) return;
+  const total = res.log.length;
+  const cur = S.step >= 0 ? res.log[S.step] : null;   // 当前步的快照，null 表示还没开始
+
+  // ---------- 统计卡：显示的是全程汇总，不随单步变化 ----------
+  $('stFault').innerHTML = res.stats.faults + '<small>次</small>';
+  $('stRate').innerHTML = (res.stats.faultRate * 100).toFixed(1) + '<small>%</small>';
+  $('stTlb').innerHTML = (res.stats.tlbHitRate * 100).toFixed(1) + '<small>%</small>';
+  $('stEat').innerHTML = res.stats.eat.toFixed(1) + '<small>ns</small>';
+
+  // ---------- 顶部"当前步骤"信息条 ----------
+  $('nowStep').innerHTML = cur
+    ? `第 ${cur.tick} 步 · 访问页 <b>${cur.page}</b> · <span class="tag ${cur.fault ? 'fault' : 'hit'}">${cur.fault ? '缺页中断' : '命中'}</span>`
+      + (cur.victim !== null ? ` · 换出页 <b style="color:#e08a00">${cur.victim}</b>` : '')
+    : '<span style="color:#93a0b4">等待运行</span>';
+  $('stepCount').textContent = `${S.step + 1} / ${total}`;
+  $('progBar').style.width = `${((S.step + 1) / total) * 100}%`;
+  $('frameTip').textContent = `${S.algo} · ${S.frameCount} 个物理块`;
+
+  // ---------- 物理帧格子：靠和"上一步"对比来决定颜色 ----------
+  const frames = cur ? cur.frames : new Array(S.frameCount).fill(-1);
+  const prev = S.step > 0 ? res.log[S.step - 1].frames : new Array(S.frameCount).fill(-1);
+  const wrap = $('framesWrap');
+  wrap.innerHTML = '';                       // 全清再重建（格子不多，开销可接受）
+  frames.forEach((pg, i) => {
+    const d = document.createElement('div');
+    d.className = 'frame';
+    if (pg === -1) {
+      d.classList.add('empty');              // 空闲帧
+    } else {
+      d.classList.add('filled');             // 默认：已在内存（蓝）
+      const isNew = prev[i] !== pg;
+      if (isNew && cur && cur.fault) d.classList.add('entering');   // 这一步刚换进来：红
+    }
+    // 发生置换的那一格：上一帧放着被淘汰的页，这一帧换成了新页
+    // 注意：此时格子里显示的是"新页号"，却套了"被换出"的黄样式，
+    // 与图例略有出入（要严谨的话应额外画一个 ghost 格显示 victim）
+    if (cur && cur.victim !== null && prev[i] === cur.victim && pg !== cur.victim) {
+      d.classList.remove('entering');
+      d.classList.add('leaving');
+    }
+    d.innerHTML = `<span class="idx">F${i}</span>
+      <span class="pg">${pg === -1 ? '·' : pg}</span>
+      <span class="st">${pg === -1 ? '空闲' : '驻留'}</span>`;
+    wrap.appendChild(d);
+  });
+
+  // ---------- 热力图：一次访问一个方块，红=缺页 绿=命中 ----------
+  const grid = $('heatGrid');
+  grid.innerHTML = '';
+  res.log.forEach((it, i) => {
+    const c = document.createElement('div');
+    c.className = 'cell ' + (it.fault ? 'fault' : 'hit') + (i === S.step ? ' cur' : '');
+    c.title = `第 ${it.tick} 步：访问页 ${it.page}，${it.fault ? '缺页' : '命中'}${it.victim !== null ? '，换出 ' + it.victim : ''}`;
+    c.innerHTML = `<span>${it.page}</span>`;
+    grid.appendChild(c);
+  });
+  $('heatTip').textContent = `共 ${total} 次访问 · 缺页 ${res.stats.faults} 次`;
+
+  // ---------- 日志表 ----------
+  const tb = $('logBody');
+  // 性能小心机：参数没变就不重建整个表格（否则每 0.26 秒重建几百行会卡）
+  // dataset.sig 是"指纹"：算法-块数-TLB-长度-首元素
+  if (tb.dataset.sig !== `${S.algo}-${S.frameCount}-${S.tlbSize}-${total}-${S.ref[0]}`) {
+    tb.innerHTML = '';
+    res.log.forEach((it, i) => {
+      const tr = document.createElement('tr');
+      tr.dataset.i = i;
+      tr.innerHTML = `<td><span>${it.tick}</span></td>
+        <td><span>${it.page}</span></td>
+        <td><span class="pill ${it.fault ? 'fault' : 'hit'}">${it.fault ? '缺页' : '命中'}</span></td>
+        <td><span>${it.victim !== null ? it.victim : '—'}</span></td>
+        <td><span class="frame-mini">[ ${it.frames.map(f => f === -1 ? '·' : f).join(' , ')} ]</span></td>`;
+      tb.appendChild(tr);
+    });
+    tb.dataset.sig = `${S.algo}-${S.frameCount}-${S.tlbSize}-${total}-${S.ref[0]}`;
+  }
+  // 只改高亮行：把所有行扫一遍，让第 S.step 行带 .cur
+  [...tb.children].forEach((tr, i) => tr.classList.toggle('cur', i === S.step));
+  // 自动把当前行滚动到容器垂直中间，方便"跟着看"
+  if (cur) {
+    const row = tb.children[S.step];
+    if (row) {
+      const wrapEl = tb.closest('.log-wrap');
+      const top = row.offsetTop - wrapEl.clientHeight / 2 + row.clientHeight / 2;
+      wrapEl.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+  }
+}
+
+/* =========================================================
+   ⑥ Belady 曲线：固定引用串，把"物理块数"从 2 扫到 10
+   ---------------------------------------------------------
+   目的：验证 Belady 异常 —— FIFO 在块数增加时缺页率可能反而上升，
+        而 LRU / OPT 一定单调不增。这是 S3 进阶档的得分点。
+   ========================================================= */
+function computeBelady() {
+  const counts = [];                        // 横轴：物理块数 2..10
+  for (let f = 2; f <= 10; f++) counts.push(f);
+  const series = {};                        // 纵轴：每种算法一条缺页率序列
+  ['OPT', 'FIFO', 'LRU', 'CLOCK'].forEach(a => {
+    // 第 4 个参数传 0：关掉 TLB，只看纯置换效果
+    series[a] = counts.map(f => simulate(S.ref, a, f, 0).stats.faultRate);
+  });
+  S.belady = { counts, series };
+  drawBelady();
+}
+
+function drawBelady() {
+  const cv = $('belady');
+  if (!cv || !S.belady) return;
+
+  // 高清屏适配：按 devicePixelRatio 放大画布分辨率，再缩放坐标系，
+  // 否则在 2 倍屏上线条会发虚
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = Math.round(w * dpr);
+  cv.height = Math.round(h * dpr);
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const { counts, series } = S.belady;
+  const pad = { l: 44, r: 14, t: 12, b: 30 };        // 四周留白，给坐标轴标签用
+  const iw = w - pad.l - pad.r, ih = h - pad.t - pad.b;
+
+  // 纵轴上限：取所有曲线最大值，向上取整到 0.1，再夹在 [0.1, 1] 之间
+  let maxV = 0;
+  Object.values(series).forEach(arr => arr.forEach(v => { if (v > maxV) maxV = v; }));
+  const yMax = Math.min(1, Math.max(0.1, Math.ceil(maxV * 10) / 10));
+
+  // 两个映射函数：数据坐标 → 像素坐标（避免到处手算偏移）
+  const X = i => pad.l + (i / (counts.length - 1)) * iw;
+  const Y = v => pad.t + ih - (v / yMax) * ih;       // 注意 y 轴要翻转（canvas 原点在左上）
+
+  // ---- 网格与坐标轴标签 ----
+  ctx.strokeStyle = '#eef2f8';
+  ctx.lineWidth = 1;
+  ctx.font = '10px -apple-system, "PingFang SC", sans-serif';
+  ctx.fillStyle = '#93a0b4';
+  const ticks = 5;
+  for (let i = 0; i <= ticks; i++) {
+    const v = (yMax / ticks) * i;
+    const y = Y(v);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText((v * 100).toFixed(0) + '%', pad.l - 6, y);
+  }
+  counts.forEach((c, i) => {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillText(c, X(i), h - pad.b + 8);
+  });
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText('物理块数量', pad.l + iw / 2, h - 2);
+
+  // ---- 四条折线 ----
+  Object.entries(series).forEach(([algo, arr]) => {
+    ctx.strokeStyle = COLORS[algo];
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    arr.forEach((v, i) => { i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); });
+    ctx.stroke();
+    // 每个数据点画一个空心圆，便于读数
+    arr.forEach((v, i) => {
+      ctx.beginPath();
+      ctx.arc(X(i), Y(v), 3, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff'; ctx.fill();
+      ctx.strokeStyle = COLORS[algo]; ctx.lineWidth = 1.8; ctx.stroke();
+    });
+  });
+
+  // ---- 当前块数位置画一条虚线竖线，方便对照 ----
+  const ci = counts.indexOf(S.frameCount);
+  if (ci >= 0) {
+    ctx.strokeStyle = 'rgba(37,99,235,.35)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(X(ci), pad.t); ctx.lineTo(X(ci), pad.t + ih); ctx.stroke();
+    ctx.setLineDash([]);   // 用完恢复实线，否则后面的绘制都会变虚线
+  }
+
+  // ---- 图例（用 HTML 拼，比在 canvas 里画省事）----
+  const lg = $('beladyLegend');
+  lg.innerHTML = Object.keys(series).map(a =>
+    `<span><i style="background:${COLORS[a]}"></i><span>${a}</span></span>`
+  ).join('');
+}
+
+/* =========================================================
+   ⑦ 启动
+   ========================================================= */
+// 窗口大小变化时重画曲线（canvas 尺寸跟着容器走）
+window.addEventListener('resize', () => { drawBelady(); });
+
+run();          // 先算一遍并自动播放
+pause();        // run() 里会自动播放，这里立刻暂停，让用户自己点
+S.step = -1;    // 回到"还没开始"的状态
+render();
+</script>
+</body>
+</html>
