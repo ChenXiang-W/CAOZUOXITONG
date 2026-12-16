@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>虚拟内存页面置换模拟器</title>
+<style>
+*{box-sizing:border-box;font-family:system-ui,sans-serif;margin:0;padding:0}
+body{background:#f3f4f6;padding:16px}
+.container{max-width:1100px;margin:0 auto}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:16px;box-shadow:0 1px 3px #00000015}
+.title{font-weight:600;margin-bottom:12px}
+.alg-group{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.alg-btn{padding:8px 14px;border:1px solid #d1d5db;border-radius:8px;background:#fff;cursor:pointer;font-size:14px}
+.alg-btn.active{background:#2563eb;color:#fff;border-color:#2563eb}
+.row{margin:12px 0}
+.input-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#refInput{flex:1;min-width:240px;padding:8px 10px;border:1px solid #d1d5db;border-radius:8px}
+.small-btn{padding:7px 12px;border:1px solid #d1d5db;border-radius:8px;background:#fff;cursor:pointer}
+.run-btn{padding:7px 16px;background:#2563eb;color:#fff;border:none;border-radius:8px;cursor:pointer;font-weight:500}
+.slider-wrap{margin:10px 0}
+.slider-wrap label{display:block;margin-bottom:4px;font-size:14px;color:#444}
+.slider-row{display:flex;align-items:center;gap:10px}
+input[type="range"]{flex:1}
+.slider-val{width:48px;text-align:center;border:1px solid #ddd;border-radius:6px;padding:4px}
+.speed-select{padding:7px;border:1px solid #ddd;border-radius:8px;width:160px}
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.stat-item{padding:12px;border:1px solid #e5e7eb;border-radius:10px}
+.stat-name{font-size:13px;color:#6b7280}
+.stat-val{font-size:24px;font-weight:bold;margin-top:4px}
+.frame-view{display:flex;gap:6px;margin:12px 0;flex-wrap:wrap}
+.frame-cell{width:72px;height:72px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:bold;border:2px solid #e5e7eb}
+.blue{background:#dbeafe;color:#1e40af}
+.red{background:#fecaca;color:#991b1b}
+.yellow{background:#fef08a;color:#854d0e;text-decoration:line-through}
+.ctrl-group{display:flex;gap:10px;margin:12px 0}
+canvas{border:1px solid #e5e7eb;border-radius:8px;margin-top:8px}
+.desc{font-size:13px;color:#666;margin:8px 0}
+#fileInput{display:none}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card">
+    <div class="title">仿真参数</div>
+    <div class="alg-group">
+      <button class="alg-btn" data-alg="OPT">OPT</button>
+      <button class="alg-btn active" data-alg="FIFO">FIFO</button>
+      <button class="alg-btn" data-alg="LRU">LRU</button>
+      <button class="alg-btn" data-alg="LFU">LFU</button>
+      <button class="alg-btn" data-alg="CLOCK">CLOCK</button>
+      <button class="alg-btn" data-alg="NCLOCK">NCLOCK</button>
+    </div>
+    <div class="input-row">
+      <input id="refInput" value="7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1">
+      <input type="file" id="fileInput" accept=".txt">
+      <button class="small-btn" id="btnFile">读取txt文件</button>
+      <button class="small-btn" id="btnClassic">经典序列</button>
+      <button class="small-btn" id="btnLocal">局部性随机</button>
+      <button class="small-btn" id="btnRand">完全随机</button>
+      <button class="run-btn" id="btnRun">运行</button>
+    </div>
+    <div class="slider-wrap">
+      <label>物理块数量</label>
+      <div class="slider-row">
+        <input type="range" id="frameSlider" min="1" max="12" value="4">
+        <span class="slider-val" id="frameVal">4</span>
+      </div>
+    </div>
+    <div class="slider-wrap">
+      <label>TLB 表项数</label>
+      <div class="slider-row">
+        <input type="range" id="tlbSlider" min="0" max="10" value="4">
+        <span class="slider-val" id="tlbVal">4</span>
+      </div>
+    </div>
+    <div class="slider-wrap">
+      <label>动画速度</label>
+      <select class="speed-select" id="speedSel">
+        <option value="0.2">快速 · 0.2秒/步</option>
+        <option value="0.6" selected>中速 · 0.6秒/步</option>
+        <option value="1.2">慢速 · 1.2秒/步</option>
+      </select>
+    </div>
+    <div class="desc">蓝色 = 已在内存 · 红色 = 刚换入 · 黄色划线 = 刚被换出<br>引用串三种来源：手动输入 / 随机生成 / txt 文件读取</div>
+    <div class="stat-grid">
+      <div class="stat-item">
+        <div class="stat-name">缺页次数</div>
+        <div class="stat-val" id="faultCnt">0 次</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-name">缺页率</div>
+        <div class="stat-val" id="faultRate">0.0%</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-name">TLB 命中率</div>
+        <div class="stat-val" id="tlbHitRate">0.0%</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-name">EAT 有效访问时间</div>
+        <div class="stat-val" id="eatVal">0.0 ns</div>
+      </div>
+    </div>
+    <div class="ctrl-group">
+      <button class="small-btn" id="btnStep">单步</button>
+      <button class="small-btn" id="btnPause">暂停</button>
+      <button class="small-btn" id="btnReset">重置</button>
+    </div>
+    <div id="frameView" class="frame-view"></div>
+    <div>
+      <div class="title">Belady 曲线</div>
+      <canvas id="beladyCanvas" width="700" height="240"></canvas>
+    </div>
+  </div>
+</div>
+
+<script>
+let state = {
+  alg: "FIFO",
+  ref: [],
+  frameCount: 4,
+  tlbSize: 4,
+  speed: 0.6,
+  running: false,
+  stepIdx: 0,
+  log: [],
+  tlbHits: 0,
+  accessTotal: 0
+};
+const EAT_TLB_HIT = 20;
+const EAT_TLB_MISS = 100;
+
+document.querySelectorAll(".alg-btn").forEach(btn=>{
+  btn.onclick = ()=>{
+    document.querySelectorAll(".alg-btn").forEach(b=>b.classList.remove("active"));
+    btn.classList.add("active");
+    state.alg = btn.dataset.alg;
+  }
+});
+
+const frameSlider = document.getElementById("frameSlider");
+const tlbSlider = document.getElementById("tlbSlider");
+frameSlider.oninput = ()=>{
+  state.frameCount = Number(frameSlider.value);
+  document.getElementById("frameVal").textContent = state.frameCount;
+};
+tlbSlider.oninput = ()=>{
+  state.tlbSize = Number(tlbSlider.value);
+  document.getElementById("tlbVal").textContent = state.tlbSize;
+};
+document.getElementById("speedSel").onchange = ()=>{
+  state.speed = Number(document.getElementById("speedSel").value);
+};
+
+// ========== 文件读取新增逻辑 ==========
+const fileInput = document.getElementById("fileInput");
+document.getElementById("btnFile").onclick = ()=>{
+  fileInput.click();
+};
+fileInput.onchange = async (e)=>{
+  const file = e.target.files[0];
+  if(!file) return;
+  const text = await file.text();
+  // 支持空格、换行、逗号分隔
+  const nums = text.replace(/[\r\n,]/g," ").split(/\s+/).map(Number).filter(x=>!isNaN(x));
+  document.getElementById("refInput").value = nums.join(" ");
+  fileInput.value = "";
+};
+// =====================================
+
+document.getElementById("btnClassic").onclick = ()=>{
+  document.getElementById("refInput").value = "7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1";
+};
+document.getElementById("btnLocal").onclick = ()=>{
+  let arr = [];
+  for(let i=0;i<20;i++) arr.push(Math.floor(Math.random()*6));
+  document.getElementById("refInput").value = arr.join(" ");
+};
+document.getElementById("btnRand").onclick = ()=>{
+  let arr = [];
+  for(let i=0;i<20;i++) arr.push(Math.floor(Math.random()*10));
+  document.getElementById("refInput").value = arr.join(" ");
+};
+
+function simulateOne(refStr, alg, frameNum, tlbSz){
+  let frames = [];
+  let tlb = [];
+  let clockBits = [];
+  let clockPtr = 0;
+  let lruMap = new Map();
+  let lfuMap = new Map();
+  let log = [];
+  let tlbHit = 0;
+  for(let idx=0;idx<refStr.length;idx++){
+    const page = refStr[idx];
+    let tlbIsHit = false;
+    if(tlbSz>0){
+      const tlbPos = tlb.indexOf(page);
+      if(tlbPos !== -1){
+        tlbIsHit = true;
+        tlb.splice(tlbPos,1);
+        tlb.push(page);
+      }else{
+        tlb.push(page);
+        if(tlb.length>tlbSz) tlb.shift();
+      }
+    }
+    if(tlbIsHit) tlbHit++;
+
+    const hit = frames.includes(page);
+    let evict = null;
+    if(hit){
+      if(alg === "LRU") lruMap.set(page, idx);
+      if(alg === "LFU") lfuMap.set(page, (lfuMap.get(page)||0)+1);
+      if(alg === "CLOCK" || alg === "NCLOCK"){
+        const p = frames.indexOf(page);
+        clockBits[p] = 1;
+      }
+    }else{
+      if(frames.length < frameNum){
+        frames.push(page);
+        if(alg === "CLOCK" || alg === "NCLOCK") clockBits.push(1);
+      }else{
+        evict = pickVictim(alg, frames, refStr, idx, lruMap, lfuMap, clockBits, clockPtr);
+        const eIdx = frames.indexOf(evict);
+        frames.splice(eIdx,1);
+        if(alg === "CLOCK" || alg === "NCLOCK") clockBits.splice(eIdx,1);
+        frames.push(page);
+        if(alg === "CLOCK" || alg === "NCLOCK") clockBits.push(1);
+      }
+      if(alg === "LRU") lruMap.set(page, idx);
+      if(alg === "LFU") lfuMap.set(page, 1);
+    }
+    log.push({page, frames:[...frames], hit, evict, tlbHit:tlbIsHit});
+  }
+  return {log, tlbHit};
+}
+
+function pickVictim(alg, frames, refStr, idx, lruMap, lfuMap, clockBits, clockPtr){
+  if(alg === "FIFO") return frames[0];
+  if(alg === "LRU") return frames.reduce((a,b)=>lruMap.get(a)<lruMap.get(b)?a:b);
+  if(alg === "OPT"){
+    let far = -1, victim = frames[0];
+    for(let p of frames){
+      const next = refStr.slice(idx+1).indexOf(p);
+      const d = next === -1 ? Infinity : next;
+      if(d>far){far=d;victim=p;}
+    }
+    return victim;
+  }
+  if(alg === "LFU") return frames.reduce((a,b)=>(lfuMap.get(a)||0)<(lfuMap.get(b)||0)?a:b);
+  if(alg === "CLOCK" || alg === "NCLOCK"){
+    while(true){
+      if(clockBits[clockPtr] === 0){
+        const v = frames[clockPtr];
+        clockPtr = (clockPtr + 1) % frames.length;
+        return v;
+      }else{
+        clockBits[clockPtr] = 0;
+        clockPtr = (clockPtr + 1) % frames.length;
+      }
+    }
+  }
+  return frames[0];
+}
+
+function renderStep(){
+  const entry = state.log[state.stepIdx];
+  if(!entry) return;
+  const view = document.getElementById("frameView");
+  view.innerHTML = "";
+  entry.frames.forEach(p=>{
+    let cls = "frame-cell blue";
+    if(p === entry.page && !entry.hit) cls = "frame-cell red";
+    if(p === entry.evict) cls = "frame-cell yellow";
+    const div = document.createElement("div");
+    div.className = cls;
+    div.innerText = p;
+    view.appendChild(div);
+  });
+  const total = state.log.length;
+  const faultCount = state.log.filter(x=>!x.hit).length;
+  const tlbHitTotal = state.log.filter(x=>x.tlbHit).length;
+  document.getElementById("faultCnt").textContent = `${faultCount} 次`;
+  document.getElementById("faultRate").textContent = `${(faultCount/total*100).toFixed(1)}%`;
+  document.getElementById("tlbHitRate").textContent = `${(tlbHitTotal/total*100).toFixed(1)}%`;
+  const eat = tlbHitTotal/total * EAT_TLB_HIT + (1 - tlbHitTotal/total)*EAT_TLB_MISS;
+  document.getElementById("eatVal").textContent = `${eat.toFixed(1)} ns`;
+}
+
+function drawBelady(){
+  const canvas = document.getElementById("beladyCanvas");
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const ref = state.ref;
+  const rates = [];
+  for(let m=1;m<=12;m++){
+    const res = simulateOne(ref, state.alg, m, 0);
+    const faults = res.log.filter(x=>!x.hit).length;
+    rates.push(faults / ref.length);
+  }
+  ctx.beginPath();
+  ctx.strokeStyle="#2563eb";
+  ctx.lineWidth=2;
+  for(let i=0;i<rates.length;i++){
+    const x = 40 + i*55;
+    const y = 200 - rates[i]*160;
+    if(i===0) ctx.moveTo(x,y);
+    else ctx.lineTo(x,y);
+    ctx.fillStyle="#2563eb";
+    ctx.beginPath();
+    ctx.arc(x,y,3,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.stroke();
+  const markX = 40 + (state.frameCount - 1)*55;
+  ctx.strokeStyle="#ef4444";
+  ctx.beginPath();
+  ctx.moveTo(markX,20);
+  ctx.lineTo(markX,210);
+  ctx.stroke();
+}
+
+async function runAuto(){
+  state.running = true;
+  while(state.running && state.stepIdx < state.log.length){
+    renderStep();
+    drawBelady();
+    state.stepIdx++;
+    await sleep(state.speed*1000);
+  }
+  state.running = false;
+}
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+
+document.getElementById("btnRun").onclick = ()=>{
+  const raw = document.getElementById("refInput").value.trim();
+  state.ref = raw.split(/\s+/).map(Number).filter(x=>!isNaN(x));
+  const simRes = simulateOne(state.ref, state.alg, state.frameCount, state.tlbSize);
+  state.log = simRes.log;
+  state.stepIdx = 0;
+  runAuto();
+};
+document.getElementById("btnStep").onclick = ()=>{
+  if(state.stepIdx < state.log.length){
+    renderStep();
+    drawBelady();
+    state.stepIdx++;
+  }
+};
+document.getElementById("btnPause").onclick = ()=>{state.running = false;};
+document.getElementById("btnReset").onclick = ()=>{
+  state.running = false;
+  state.log = [];
+  state.stepIdx = 0;
+  document.getElementById("frameView").innerHTML = "";
+  document.getElementById("faultCnt").textContent = "0 次";
+  document.getElementById("faultRate").textContent = "0.0%";
+  document.getElementById("tlbHitRate").textContent = "0.0%";
+  document.getElementById("eatVal").textContent = "0.0 ns";
+  const canvas = document.getElementById("beladyCanvas");
+  canvas.getContext("2d").clearRect(0,0,canvas.width,canvas.height);
+};
+</script>
+</body>
+</html>

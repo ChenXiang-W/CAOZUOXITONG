@@ -231,6 +231,8 @@
           <button class="mini" data-preset="classic">经典序列</button>
           <button class="mini" data-preset="local">局部性随机</button>
           <button class="mini" data-preset="random">完全随机</button>
+          <input type="file" id="fileInput" accept=".txt" style="display:none">
+          <button class="mini" data-preset="btnLoadFile">读取txt引用串</button>
         </div>
       </div>
       <div class="field">
@@ -539,6 +541,29 @@ $('runBtn').onclick = () => {
   run();
 };
 
+const fileInput = document.getElementById("fileInput");
+
+fileInput.onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const numList = text
+      .replace(/[\r\n,]/g, " ")
+      .split(/\s+/)
+      .map(Number)
+      .filter(n => !Number.isNaN(n));
+
+    S.ref = numList;
+    $('refInput').value = S.ref.join(' ');
+    run();
+  } catch (err) {
+    alert("读取文件失败：" + err.message);
+  }
+  fileInput.value = "";
+};
+
+
 document.querySelectorAll('.mini').forEach(btn => {
   btn.onclick = () => {
     const t = btn.dataset.preset;
@@ -551,7 +576,12 @@ document.querySelectorAll('.mini').forEach(btn => {
         arr.push(Math.random() < 0.75 ? hot[Math.floor(Math.random() * hot.length)] : Math.floor(Math.random() * 16));
       }
       S.ref = arr;
-    } else {
+    }
+    else if(t == "btnLoadFile"){
+            fileInput.click();
+            return;
+    }
+      else{
       const arr = [];
       for (let i = 0; i < 60; i++) arr.push(Math.floor(Math.random() * 16));
       S.ref = arr;
